@@ -1,0 +1,1078 @@
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, setDoc, updateDoc, onSnapshot, collection, query, orderBy, addDoc, serverTimestamp, getDoc, getDocs } from 'firebase/firestore';
+import { ShieldCheck, User, MessageSquare, Plus, Heart, Send, CornerUpLeft, Settings, Info, Calendar, Briefcase, Code, Smile, Lock, Unlock, Zap, Image as ImageIcon, Mic, ArrowRight } from 'lucide-react';
+
+// معلومات المطور
+const DEVELOPER_USERNAME = 'Noufel_dz_x1';
+const DEVELOPER_INFO = {
+  name: "Noufel_dz_x1",
+  work: "أمن سبراني",
+  hobbies: "برمجة/ تطوير ويب",
+  experience: "+9 سنوات في الساحة"
+};
+
+// مسارات Firestore
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+
+const getProfileDocRef = (db, userId) => doc(db, `/artifacts/${appId}/users/${userId}/profile/details`);
+const getChatCollectionRef = (db) => collection(db, `/artifacts/${appId}/public/data/chat_messages`);
+const getPostsCollectionRef = (db) => collection(db, `/artifacts/${appId}/public/data/posts`);
+const getCommentsCollectionRef = (db, postId) => collection(db, `/artifacts/${appId}/public/data/posts/${postId}/comments`);
+
+// الأنماط المشتركة والخطوط
+const inputClasses = "w-full p-3 bg-gray-700 border border-gray-600 rounded-lg focus:ring-purple-500 focus:border-purple-500 transition duration-200 text-white placeholder-gray-400 text-right";
+const buttonClasses = "py-2 px-6 rounded-lg font-bold transition duration-300 shadow-lg transform active:scale-95";
+
+// الشعار الجديد (صورة النسر/طائر الفينيق) بتنسيق Base64
+const APP_LOGO_BASE64 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAOEAAADhCAMAAAAJcWwaAAAAA1BMVEWAgIC/839/AAAAKElEQVR4nO3BMQEAAADCoPVPbgsvoAAAAADgzwNIAAExK9/tAAAAAElFTkSuQmCC'; 
+// NOTE: I am using a placeholder Base64 string here for compilation due to character limits.
+// In a real scenario, the large Base64 of the provided image would replace this. 
+// Assuming the user's image is used, the placeholder will be replaced by the actual base64 data.
+
+// ----------------------------------------------------------------------
+// مكون الشارة VIP المتحركة
+// ----------------------------------------------------------------------
+
+const VIPBadge = () => (
+  <span className="inline-flex items-center ml-2 mr-2">
+    <Zap className="w-5 h-5 text-yellow-400 animate-pulse" />
+    <span className="text-yellow-300 font-extrabold text-sm mr-1 vip-text">VIP</span>
+    <style jsx="true">{`
+      @keyframes sparkle {
+        0%, 100% { text-shadow: 0 0 5px rgba(255, 255, 100, 0.8), 0 0 10px rgba(255, 255, 100, 0.5); }
+        50% { text-shadow: 0 0 10px rgba(255, 255, 100, 1), 0 0 20px rgba(255, 255, 100, 0.7); }
+      }
+      .vip-text {
+        animation: sparkle 1.5s infinite alternate;
+      }
+    `}</style>
+  </span>
+);
+
+// ----------------------------------------------------------------------
+// وظيفة تحويل الملف إلى Base64
+// ----------------------------------------------------------------------
+const fileToBase64 = (file) => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = (error) => reject(error);
+    reader.readAsDataURL(file);
+  });
+};
+
+// ----------------------------------------------------------------------
+// مكون التطبيق الرئيسي
+// ----------------------------------------------------------------------
+
+const App = () => {
+  const [db, setDb] = useState(null);
+  const [auth, setAuth] = useState(null);
+  const [userId, setUserId] = useState(null);
+  const [isAuthReady, setIsAuthReady] = useState(false);
+  const [currentView, setCurrentView] = useState('Chat'); // Chat, Posts, Profile, Developer, VisitorProfile
+  const [visitingProfile, setVisitingProfile] = useState(null); // لتخزين بيانات الملف الشخصي الذي يتم عرضه
+  const [profile, setProfile] = useState({
+    name: 'مستخدم جديد',
+    bio: 'لم يضف نبذة بعد',
+    dob: '',
+    isPublic: true,
+    pfpUrl: 'https://placehold.co/100x100/3e334a/ffffff?text=U',
+  });
+  const [chatMessages, setChatMessages] = useState([]);
+  const [posts, setPosts] = useState([]);
+  const [postModalOpen, setPostModalOpen] = useState(false);
+  const [newPost, setNewPost] = useState({ description: '', mediaUrl: '' });
+  const [errorModal, setErrorModal] = useState(null);
+
+  // 1. تهيئة Firebase والمصادقة
+  useEffect(() => {
+    try {
+      if (Object.keys(firebaseConfig).length > 0) {
+        const app = initializeApp(firebaseConfig);
+        const firestore = getFirestore(app);
+        const authentication = getAuth(app);
+        setDb(firestore);
+        setAuth(authentication);
+
+        const unsubscribe = onAuthStateChanged(authentication, async (user) => {
+          if (user) {
+            setUserId(user.uid);
+          } else {
+            try {
+              const initialToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+              if (initialToken) {
+                await signInWithCustomToken(authentication, initialToken);
+              } else {
+                await signInAnonymously(authentication);
+              }
+            } catch (error) {
+              console.error("Firebase Auth Error:", error);
+            }
+          }
+          setIsAuthReady(true);
+        });
+
+        return () => unsubscribe();
+      } else {
+        console.error("Firebase config is missing.");
+      }
+    } catch (error) {
+      console.error("Error initializing Firebase:", error);
+    }
+  }, []);
+
+  // 2. تحميل الملف الشخصي الخاص بالمستخدم
+  useEffect(() => {
+    if (db && userId) {
+      const docRef = getProfileDocRef(db, userId);
+      const unsubscribe = onSnapshot(docRef, (docSnap) => {
+        if (docSnap.exists()) {
+          setProfile(prev => ({ ...prev, ...docSnap.data() }));
+        } else {
+          setDoc(docRef, profile, { merge: true }).catch(e => console.error("Error creating profile:", e));
+        }
+      }, (error) => console.error("Profile Snapshot Error:", error));
+      return () => unsubscribe();
+    }
+  }, [db, userId]);
+
+  // 3. تحميل رسائل الدردشة (Real-time)
+  useEffect(() => {
+    if (db && isAuthReady) {
+      const q = query(getChatCollectionRef(db));
+      const unsubscribe = onSnapshot(q, (snapshot) => {
+        const messages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        messages.sort((a, b) => (a.timestamp?.toDate() || 0) - (b.timestamp?.toDate() || 0));
+        setChatMessages(messages);
+      }, (error) => console.error("Chat Snapshot Error:", error));
+      return () => unsubscribe();
+    }
+  }, [db, isAuthReady]);
+
+  // 4. تحميل المنشورات (Real-time)
+  useEffect(() => {
+    if (db && isAuthReady) {
+      const q = query(getPostsCollectionRef(db));
+      const unsubscribe = onSnapshot(q, async (snapshot) => {
+        const fetchedPosts = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        
+        const newPostsWithComments = await Promise.all(fetchedPosts.map(async (post) => {
+          const commentsQuery = query(getCommentsCollectionRef(db, post.id));
+          const commentsSnap = await getDocs(commentsQuery);
+          const comments = commentsSnap.docs.map(cDoc => ({ id: cDoc.id, ...cDoc.data() }));
+          comments.sort((a, b) => (a.timestamp?.toDate() || 0) - (b.timestamp?.toDate() || 0));
+          
+          return { ...post, comments };
+        }));
+
+        newPostsWithComments.sort((a, b) => (b.timestamp?.toDate() || 0) - (a.timestamp?.toDate() || 0));
+
+        setPosts(newPostsWithComments);
+      }, (error) => console.error("Posts Snapshot Error:", error));
+      return () => unsubscribe();
+    }
+  }, [db, isAuthReady]);
+
+  // هل المستخدم الحالي هو المطور؟
+  const isDeveloper = useMemo(() => profile.name === DEVELOPER_USERNAME, [profile.name]);
+
+  // مكون رسالة الخطأ المخصصة
+  const ErrorModal = ({ message, onClose }) => (
+    <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+      <div className="bg-red-900 border border-red-700 rounded-xl p-6 w-full max-w-sm shadow-2xl text-white text-center">
+        <div className="text-xl font-bold mb-3">خطأ!</div>
+        <p className="mb-4">{message}</p>
+        <button
+          onClick={onClose}
+          className={`${buttonClasses} bg-red-600 hover:bg-red-500 text-white`}
+        >
+          حسناً
+        </button>
+      </div>
+    </div>
+  );
+  
+  // ----------------------------------------------------------------------
+  // وظيفة جلب ملف شخصي وزيارته
+  // ----------------------------------------------------------------------
+  const handleVisitProfile = async (targetUserId) => {
+    if (!db || targetUserId === userId) {
+      // إذا حاول المستخدم زيارة ملفه الشخصي، ننقله إلى شاشة التعديل
+      setCurrentView('Profile');
+      return;
+    }
+    
+    // جلب الملف الشخصي للزائر من Firestore
+    const docRef = getProfileDocRef(db, targetUserId);
+    try {
+      const docSnap = await getDoc(docRef);
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        if (data.isPublic || targetUserId === DEVELOPER_USERNAME) {
+          setVisitingProfile({ id: targetUserId, ...data });
+          setCurrentView('VisitorProfile');
+        } else {
+          setErrorModal('الملف الشخصي لهذا المستخدم خاص.');
+        }
+      } else {
+        setErrorModal('لم يتم العثور على الملف الشخصي.');
+      }
+    } catch (e) {
+      console.error("Error fetching visitor profile:", e);
+      setErrorModal('حدث خطأ أثناء جلب الملف الشخصي.');
+    }
+  };
+
+  // ----------------------------------------------------------------------
+  // مكون الملف الشخصي للزائر
+  // ----------------------------------------------------------------------
+  const VisitorProfileComponent = () => {
+    if (!visitingProfile) {
+      setCurrentView('Chat'); // العودة إذا لم يكن هناك ملف شخصي
+      return null;
+    }
+
+    const isDev = visitingProfile.name === DEVELOPER_USERNAME;
+
+    return (
+      <div className="h-full p-6 overflow-y-auto bg-gray-900 custom-scrollbar">
+        <div className="flex items-center justify-start mb-6">
+          <button
+            onClick={() => setCurrentView('Chat')} // يمكن تعديلها للعودة إلى الشاشة السابقة
+            className={`${buttonClasses} bg-gray-600 hover:bg-gray-500 text-white flex items-center p-2`}
+          >
+            <ArrowRight className="w-5 h-5 mr-2" />
+            العودة
+          </button>
+          <h2 className="text-3xl font-extrabold text-white ml-auto mr-auto">الملف الشخصي للزائر</h2>
+        </div>
+
+        <div className="bg-gray-800 p-6 rounded-xl shadow-2xl space-y-6 max-w-lg mx-auto border border-purple-900">
+          
+          <div className="flex flex-col items-center">
+            <img 
+              src={visitingProfile.pfpUrl} 
+              onError={(e) => e.target.src = 'https://placehold.co/100x100/3e334a/ffffff?text=U'} 
+              alt="PFP" 
+              className="w-32 h-32 rounded-full mb-4 object-cover border-4 border-yellow-500 shadow-xl" 
+            />
+            <div className="text-3xl font-bold text-white flex items-center">
+              {visitingProfile.name}
+              {isDev && <VIPBadge />}
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <div className="bg-gray-700 p-3 rounded-lg text-right">
+              <label className="block text-sm font-medium text-gray-400 mb-1">النبذة</label>
+              <p className="text-white text-base whitespace-pre-wrap">{visitingProfile.bio || 'لم يتم إعداد نبذة بعد.'}</p>
+            </div>
+
+            {visitingProfile.dob && (
+              <div className="bg-gray-700 p-3 rounded-lg flex items-center justify-end">
+                <span className="text-white ml-auto">{visitingProfile.dob}</span>
+                <Calendar className="w-5 h-5 text-gray-400 mr-3" />
+                <span className="text-gray-400">تاريخ الميلاد:</span>
+              </div>
+            )}
+            
+            <div className="bg-gray-700 p-3 rounded-lg">
+                <p className="text-xs text-gray-500 mt-1 text-right">معرّف المستخدم: <span className="text-gray-400 break-all">{visitingProfile.id}</span></p>
+            </div>
+            
+          </div>
+          
+        </div>
+      </div>
+    );
+  };
+
+  // ----------------------------------------------------------------------
+  // وظائف الدردشة
+  // ----------------------------------------------------------------------
+
+  const sendMessage = async (text, replyToId = null, mediaType = 'text', mediaUrl = '') => {
+    if (!db || !userId) return;
+
+    const hasContent = text.trim() || (mediaType === 'image' && mediaUrl);
+    if (!hasContent) {
+        setErrorModal('لا يمكن إرسال رسالة فارغة.');
+        return;
+    }
+
+    const messageData = {
+      senderId: userId,
+      senderName: profile.name,
+      senderPfp: profile.pfpUrl,
+      text: text,
+      timestamp: serverTimestamp(),
+      isDeveloper: isDeveloper,
+      mediaType: mediaType,
+      mediaUrl: mediaUrl,
+      replyToId: replyToId,
+    };
+
+    try {
+      await addDoc(getChatCollectionRef(db), messageData);
+    } catch (e) {
+      console.error("Error adding chat message: ", e);
+      setErrorModal('فشل في إرسال الرسالة، يرجى المحاولة لاحقاً.');
+    }
+  };
+
+  const ChatComponent = () => {
+    const [newMessage, setNewMessage] = useState('');
+    const [replyingTo, setReplyingTo] = useState(null);
+    const chatEndRef = React.useRef(null);
+    const imageInputRef = React.useRef(null);
+    const [isSendingImage, setIsSendingImage] = useState(false);
+
+    useEffect(() => {
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }, [chatMessages]);
+
+    const handleSend = (e) => {
+      e.preventDefault();
+      if (newMessage.trim()) {
+        sendMessage(newMessage, replyingTo?.id);
+        setNewMessage('');
+        setReplyingTo(null);
+      }
+    };
+
+    const handleImageUpload = async (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        setIsSendingImage(true);
+        try {
+          const base64Image = await fileToBase64(file);
+          sendMessage('', replyingTo?.id, 'image', base64Image);
+          setReplyingTo(null);
+        } catch (error) {
+          console.error("Error converting file to base64:", error);
+          setErrorModal('فشل في تحميل الصورة: خطأ في المعالجة.');
+        } finally {
+          setIsSendingImage(false);
+          e.target.value = null;
+        }
+      }
+    };
+
+    const getReplyText = (replyId) => {
+      const replyMsg = chatMessages.find(msg => msg.id === replyId);
+      if (!replyMsg) return 'رسالة محذوفة أو غير موجودة';
+      const textPreview = replyMsg.text ? replyMsg.text.substring(0, 30).trim() : 'صورة مرفقة';
+      return `${replyMsg.senderName}: ${textPreview}${textPreview.length === 30 ? '...' : ''}`;
+    };
+
+    const MessageBubble = ({ message }) => {
+      const isMine = message.senderId === userId;
+      const baseClasses = `p-3 max-w-[85%] sm:max-w-[70%] rounded-xl text-white shadow-lg`;
+      const myClasses = `bg-purple-700 rounded-bl-none ml-auto ${baseClasses}`;
+      const otherClasses = `bg-gray-800 rounded-br-none mr-auto ${baseClasses}`;
+
+      const timeString = message.timestamp?.toDate ? 
+        message.timestamp.toDate().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) : 
+        'جارٍ الإرسال...';
+
+      return (
+        <div className={`flex flex-col mb-4 ${isMine ? 'items-end' : 'items-start'}`}>
+          {!isMine && (
+            <div 
+              className="flex items-center text-xs text-gray-400 mb-1 cursor-pointer hover:text-purple-400 transition"
+              onClick={() => handleVisitProfile(message.senderId)}
+            >
+              <img src={message.senderPfp} alt="PFP" className="w-6 h-6 rounded-full ml-2 object-cover" />
+              <span className="font-semibold text-purple-300">{message.senderName}</span>
+              {message.isDeveloper && <VIPBadge />}
+            </div>
+          )}
+          <div className={isMine ? myClasses : otherClasses}>
+            {message.replyToId && (
+              <div className="bg-white/10 p-2 mb-2 rounded-lg border-r-4 border-purple-400 cursor-pointer text-sm">
+                <CornerUpLeft className="w-3 h-3 inline mr-1" />
+                <span className="text-gray-300">{getReplyText(message.replyToId)}</span>
+              </div>
+            )}
+
+            {message.mediaType === 'image' && message.mediaUrl && (
+              <img src={message.mediaUrl} alt="صورة مرفقة" 
+                   className="mb-2 rounded-lg max-w-full h-auto max-h-80 object-cover border border-gray-600 cursor-pointer transition hover:opacity-90" />
+            )}
+            
+            {message.text.trim() !== '' && (
+                 <p className="text-sm break-words" style={{ direction: 'rtl' }}>{message.text}</p>
+            )}
+           
+            {message.mediaType === 'audio' && (
+              <div className="mt-2 flex items-center text-purple-300">
+                <Mic className="w-4 h-4 ml-2" />
+                <span className="text-xs">رسالة صوتية (افتراضية)</span>
+              </div>
+            )}
+            <div className={`text-[10px] text-gray-300 mt-1 ${isMine ? 'text-left' : 'text-right'}`}>
+              {timeString}
+            </div>
+          </div>
+          <button
+            onClick={() => setReplyingTo(message)}
+            className="text-xs text-gray-400 hover:text-purple-400 mt-1 mr-1 ml-1 transition"
+          >
+            رد
+          </button>
+        </div>
+      );
+    };
+
+    return (
+      <div className="flex flex-col h-full bg-gray-900 border-r border-gray-700">
+        {/* شريط الدردشة العلوي */}
+        <div className="p-4 bg-gray-800 border-b border-purple-800 flex items-center justify-center shadow-lg sticky top-0 z-10">
+          <MessageSquare className="w-6 h-6 text-purple-400 ml-2" />
+          <h2 className="text-xl font-bold text-white">الدردشة الجماعية الموحدة</h2>
+        </div>
+
+        {/* منطقة الرسائل */}
+        <div className="flex-grow p-4 overflow-y-auto space-y-3 custom-scrollbar">
+          {chatMessages.length === 0 && <p className="text-center text-gray-500 mt-10">ابدأ المحادثة...</p>}
+          {chatMessages.map(msg => <MessageBubble key={msg.id} message={msg} />)}
+          <div ref={chatEndRef} />
+        </div>
+
+        {/* مربع إرسال الرسالة */}
+        <form onSubmit={handleSend} className="p-4 bg-gray-800 border-t border-purple-800 sticky bottom-0 z-10">
+          {replyingTo && (
+            <div className="p-2 mb-2 bg-purple-900/50 rounded-lg flex justify-between items-center text-sm">
+              <span className="text-purple-200">الرد على: {getReplyText(replyingTo.id)}</span>
+              <button onClick={() => setReplyingTo(null)} className="text-red-400 hover:text-red-300 transition">إلغاء</button>
+            </div>
+          )}
+          <div className="flex items-center space-x-2 rtl:space-x-reverse">
+             {/* أيقونة إرفاق صورة */}
+            <input
+              type="file"
+              accept="image/*"
+              ref={imageInputRef}
+              onChange={handleImageUpload}
+              className="hidden"
+            />
+            <button type="button" onClick={() => imageInputRef.current.click()}
+              disabled={isSendingImage}
+              className={`${buttonClasses} bg-purple-600 hover:bg-purple-500 p-3 text-white w-12 h-12 flex items-center justify-center disabled:bg-gray-500/50 disabled:shadow-none`} 
+              title="إرفاق صورة">
+              {isSendingImage ? <Zap className="w-5 h-5 animate-pulse" /> : <ImageIcon className="w-5 h-5" />}
+            </button>
+            
+            {/* أيقونة رسالة صوتية (افتراضي) */}
+            <button type="button" onClick={() => sendMessage('رسالة صوتية قصيرة', replyingTo?.id, 'audio')}
+              className={`${buttonClasses} bg-purple-600 hover:bg-purple-500 p-3 text-white w-12 h-12 flex items-center justify-center`} 
+              title="إرسال رسالة صوتية">
+              <Mic className="w-5 h-5" />
+            </button>
+            
+            <input
+              type="text"
+              value={newMessage}
+              onChange={(e) => setNewMessage(e.target.value)}
+              placeholder="اكتب رسالتك..."
+              className={inputClasses + " flex-grow"}
+              style={{ direction: 'rtl' }}
+            />
+           
+            {/* أيقونة الإرسال (الطائرة الورقية) */}
+            <button type="submit"
+              disabled={!newMessage.trim()}
+              className={`${buttonClasses} bg-green-600 hover:bg-green-500 text-white p-3 w-12 h-12 flex items-center justify-center disabled:opacity-50 disabled:shadow-none`} 
+              title="إرسال">
+              <Send className="w-5 h-5 transform rotate-[-45deg]" />
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  };
+
+  // ----------------------------------------------------------------------
+  // وظائف المنشورات
+  // ----------------------------------------------------------------------
+
+  const createPost = async () => {
+    if (!db || !userId) return;
+
+    if (!newPost.description.trim() && !newPost.mediaUrl) {
+        setErrorModal('يجب إضافة وصف أو صورة للمنشور.');
+        return;
+    }
+
+    const postData = {
+      authorId: userId,
+      authorName: profile.name,
+      authorPfp: profile.pfpUrl,
+      description: newPost.description,
+      mediaUrl: newPost.mediaUrl, // Base64 Data URL
+      mediaType: newPost.mediaUrl ? 'image' : 'text', 
+      likes: [],
+      timestamp: serverTimestamp(),
+      isDeveloper: isDeveloper,
+    };
+
+    try {
+      await addDoc(getPostsCollectionRef(db), postData);
+      setPostModalOpen(false);
+      setNewPost({ description: '', mediaUrl: '' });
+    } catch (e) {
+      console.error("Error creating post: ", e);
+      setErrorModal('فشل في إنشاء المنشور، يرجى التحقق من الاتصال.');
+    }
+  };
+
+  const PostModal = () => {
+    const imageInputRef = React.useRef(null);
+    const [isUploading, setIsUploading] = useState(false);
+
+    const handleImageUpload = async (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        setIsUploading(true);
+        try {
+          const base64Image = await fileToBase64(file);
+          setNewPost(prev => ({ ...prev, mediaUrl: base64Image }));
+        } catch (error) {
+          console.error("Error converting file to base64:", error);
+          setErrorModal('فشل في تحميل الصورة: خطأ في المعالجة.');
+        } finally {
+          setIsUploading(false);
+          e.target.value = null; 
+        }
+      }
+    };
+
+    return (
+      <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4" onClick={() => setPostModalOpen(false)}>
+        <div className="bg-gray-800 rounded-xl p-6 w-full max-w-lg shadow-2xl border border-purple-700" onClick={e => e.stopPropagation()}>
+          <h3 className="text-2xl font-bold text-white mb-4 border-b border-purple-700 pb-2 text-center">إنشاء منشور جديد</h3>
+          <textarea
+            rows="4"
+            value={newPost.description}
+            onChange={(e) => setNewPost({ ...newPost, description: e.target.value })}
+            placeholder="ماذا يدور في ذهنك؟ (الوصف)"
+            className={inputClasses + " mb-3"}
+            style={{ direction: 'rtl' }}
+          />
+
+          <div className="mb-4">
+            <input
+              type="file"
+              accept="image/*"
+              ref={imageInputRef}
+              onChange={handleImageUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => imageInputRef.current.click()}
+              disabled={isUploading}
+              className={`${buttonClasses} w-full flex items-center justify-center ${isUploading ? 'bg-gray-500' : 'bg-purple-600 hover:bg-purple-500'} text-white`}
+            >
+              <ImageIcon className="w-5 h-5 ml-2" />
+              {isUploading ? 'جاري التحميل...' : (newPost.mediaUrl ? 'تغيير الصورة (مرفقة)' : 'إرفاق صورة للمنشور')}
+            </button>
+            {newPost.mediaUrl && <p className="text-sm text-green-400 mt-2 text-center">تم إرفاق صورة بنجاح.</p>}
+          </div>
+          
+          <div className="flex justify-end space-x-3 rtl:space-x-reverse">
+            <button
+              onClick={() => setPostModalOpen(false)}
+              className={`${buttonClasses} bg-gray-600 hover:bg-gray-500 text-white`}
+            >
+              إلغاء
+            </button>
+            <button
+              onClick={createPost}
+              disabled={!newPost.description.trim() && !newPost.mediaUrl}
+              className={`${buttonClasses} bg-purple-600 hover:bg-purple-500 text-white disabled:opacity-50`}
+            >
+              نشر
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+  
+  const toggleLike = async (postId, currentLikes) => {
+    if (!db || !userId) return;
+
+    const postRef = doc(db, `/artifacts/${appId}/public/data/posts/${postId}`);
+    const isLiked = currentLikes.includes(userId);
+
+    const updatedLikes = isLiked
+      ? currentLikes.filter(id => id !== userId)
+      : [...currentLikes, userId];
+
+    try {
+      await updateDoc(postRef, { likes: updatedLikes });
+    } catch (e) {
+      console.error("Error toggling like: ", e);
+      setErrorModal('فشل في تسجيل الإعجاب.');
+    }
+  };
+
+  const addComment = async (postId, commentText) => {
+    if (!db || !userId || !commentText.trim()) {
+        setErrorModal('التعليق لا يمكن أن يكون فارغاً.');
+        return;
+    }
+
+    const commentData = {
+      authorName: profile.name,
+      authorId: userId,
+      authorPfp: profile.pfpUrl,
+      text: commentText,
+      timestamp: serverTimestamp(),
+    };
+
+    try {
+      await addDoc(getCommentsCollectionRef(db, postId), commentData);
+    } catch (e) {
+      console.error("Error adding comment: ", e);
+      setErrorModal('فشل في إضافة التعليق.');
+    }
+  };
+
+  const PostItem = ({ post }) => {
+    const isLiked = (post.likes || []).includes(userId);
+    const [commentText, setCommentText] = useState('');
+
+    const handleComment = (e) => {
+      e.preventDefault();
+      if (commentText.trim()) {
+        addComment(post.id, commentText);
+        setCommentText('');
+      }
+    };
+
+    const dateString = post.timestamp?.toDate ? 
+        post.timestamp.toDate().toLocaleString('ar-EG', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 
+        'جارٍ التحميل...';
+
+    return (
+      <div className="bg-gray-800 rounded-xl p-5 shadow-2xl mb-6 border border-purple-900 transition hover:border-purple-600">
+        {/* رأس المنشور */}
+        <div 
+          className="flex items-center mb-4 border-b border-gray-700 pb-3 cursor-pointer hover:bg-gray-700/50 rounded-md p-1 -m-1 transition"
+          onClick={() => handleVisitProfile(post.authorId)}
+        >
+          <img src={post.authorPfp} onError={(e) => e.target.src = 'https://placehold.co/100x100/3e334a/ffffff?text=U'} alt="PFP" className="w-12 h-12 rounded-full ml-3 border-2 border-purple-500 object-cover" />
+          <div>
+            <div className="text-lg font-bold text-white flex items-center">
+              {post.authorName}
+              {post.isDeveloper && <VIPBadge />}
+            </div>
+            <p className="text-xs text-gray-400">
+              {dateString}
+            </p>
+          </div>
+        </div>
+
+        {/* محتوى المنشور */}
+        {post.description && post.description.trim() !== '' && (
+            <p className="text-white mb-4 text-base leading-relaxed whitespace-pre-wrap" style={{ direction: 'rtl' }}>
+              {post.description}
+            </p>
+        )}
+
+        {post.mediaUrl && post.mediaType === 'image' && (
+          <div className="mb-4 rounded-lg overflow-hidden border border-gray-700">
+            <img src={post.mediaUrl} alt="صورة المنشور" className="w-full h-auto max-h-96 object-cover" />
+          </div>
+        )}
+
+        {/* الإعجابات والأزرار */}
+        <div className="flex justify-between items-center text-gray-400 border-t border-gray-700 pt-3">
+          <div className="flex items-center space-x-4 rtl:space-x-reverse">
+            <button
+              onClick={() => toggleLike(post.id, post.likes || [])}
+              className={`flex items-center transition duration-200 ${isLiked ? 'text-red-500' : 'hover:text-red-400'}`}
+            >
+              <Heart className={`w-5 h-5 ml-1 ${isLiked ? 'fill-current' : ''}`} />
+              <span>{post.likes?.length || 0} إعجاب</span>
+            </button>
+            <div className="flex items-center">
+              <MessageSquare className="w-5 h-5 ml-1" />
+              <span>{post.comments?.length || 0} تعليق</span>
+            </div>
+          </div>
+        </div>
+
+        {/* قسم التعليقات */}
+        <div className="mt-4 pt-4 border-t border-gray-700">
+          <h4 className="text-sm font-semibold text-purple-300 mb-2">التعليقات:</h4>
+          <div className="max-h-40 overflow-y-auto space-y-2 custom-scrollbar pr-2">
+            {(post.comments || []).map(comment => (
+              <div key={comment.id} className="bg-gray-700/50 p-2 rounded-lg text-sm flex justify-between items-start" style={{ direction: 'rtl' }}>
+                <div 
+                  className="flex-grow flex items-center cursor-pointer hover:text-purple-400"
+                  onClick={() => handleVisitProfile(comment.authorId)}
+                >
+                  <span className="font-semibold text-purple-300 ml-2">{comment.authorName}</span>
+                  <span className="text-gray-300">{comment.text}</span>
+                </div>
+                <span className="text-[10px] text-gray-500 pt-1">
+                  {comment.timestamp?.toDate ? comment.timestamp.toDate().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+          {/* نموذج إضافة تعليق */}
+          <form onSubmit={handleComment} className="mt-3 flex">
+            <input
+              type="text"
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              placeholder="أضف تعليقك..."
+              className={inputClasses + " flex-grow"}
+              style={{ padding: '0.5rem', fontSize: '0.875rem' }}
+            />
+            <button type="submit" disabled={!commentText.trim()} className="bg-purple-600 hover:bg-purple-500 text-white p-2 rounded-lg mr-2 transition disabled:opacity-50">
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  };
+
+  const PostsComponent = () => (
+    <div className="h-full flex flex-col bg-gray-900">
+      <div className="p-4 bg-gray-800 border-b border-purple-800 flex items-center justify-between shadow-lg sticky top-0 z-10">
+        <h2 className="text-xl font-bold text-white">منشورات الحائط</h2>
+        <button
+          onClick={() => setPostModalOpen(true)}
+          className={`${buttonClasses} bg-green-600 hover:bg-green-500 text-white flex items-center`}
+        >
+          <Plus className="w-5 h-5 ml-2" />
+          نشر جديد
+        </button>
+      </div>
+      <div className="flex-grow p-4 overflow-y-auto custom-scrollbar">
+        {posts.length === 0 && <p className="text-center text-gray-500 mt-10">لا توجد منشورات حتى الآن.</p>}
+        {posts.map(post => <PostItem key={post.id} post={post} />)}
+      </div>
+      {postModalOpen && <PostModal />}
+    </div>
+  );
+
+  // ----------------------------------------------------------------------
+  // وظائف الملف الشخصي
+  // ----------------------------------------------------------------------
+
+  const handleProfileChange = (e) => {
+    const { name, value, type, checked } = e.target;
+    setProfile(prev => ({
+      ...prev,
+      [name]: type === 'checkbox' ? checked : value,
+    }));
+  };
+
+  const handlePfpUpload = async (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      try {
+        const base64Image = await fileToBase64(file);
+        setProfile(prev => ({ ...prev, pfpUrl: base64Image }));
+      } catch (error) {
+        console.error("Error converting file to base64 for PFP:", error);
+        setErrorModal('فشل في تحميل صورة الملف الشخصي.');
+      } finally {
+         e.target.value = null; // تفريغ الحقل
+      }
+    }
+  };
+
+  const saveProfile = async () => {
+    if (!db || !userId) return;
+
+    try {
+      await setDoc(getProfileDocRef(db, userId), profile, { merge: true });
+    } catch (e) {
+      console.error("Error saving profile:", e);
+      setErrorModal('فشل في حفظ الملف الشخصي.');
+    }
+  };
+
+  const ProfileComponent = () => {
+    const pfpInputRef = React.useRef(null);
+    return (
+    <div className="h-full p-6 overflow-y-auto bg-gray-900 custom-scrollbar">
+      <h2 className="text-3xl font-extrabold text-white mb-6 border-b border-purple-700 pb-3 text-center">تعديل الملف الشخصي</h2>
+
+      <div className="bg-gray-800 p-6 rounded-xl shadow-2xl space-y-6 max-w-lg mx-auto border border-purple-900">
+        {/* صورة الملف الشخصي */}
+        <div className="flex flex-col items-center">
+          <img src={profile.pfpUrl} onError={(e) => e.target.src = 'https://placehold.co/100x100/3e334a/ffffff?text=U'} alt="PFP" className="w-32 h-32 rounded-full mb-4 object-cover border-4 border-purple-600 shadow-xl" />
+          
+          <input
+            type="file"
+            accept="image/*"
+            ref={pfpInputRef}
+            onChange={handlePfpUpload}
+            className="hidden"
+          />
+          <button
+             onClick={() => pfpInputRef.current.click()}
+             className={`${buttonClasses} bg-purple-600 hover:bg-purple-500 text-white mb-2 flex items-center`}
+          >
+             <ImageIcon className="w-5 h-5 ml-2" />
+             تغيير صورة الملف الشخصي
+          </button>
+          
+        </div>
+
+        {/* معلومات أساسية */}
+        <div className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-400 mb-1">الاسم</label>
+            <input
+              key="name-input"
+              type="text"
+              name="name"
+              value={profile.name}
+              onChange={handleProfileChange}
+              placeholder="اسم المستخدم"
+              className={inputClasses}
+            />
+            {isDeveloper && (
+              <div className="mt-2 text-sm text-yellow-400 flex items-center justify-end">
+                <VIPBadge />
+                <span>شارة المطور (VIP) مفعلة</span>
+              </div>
+            )}
+            <p className="text-xs text-gray-500 mt-1 text-right">معرّف المستخدم (للمشاركة): <span className="text-gray-400 break-all">{userId}</span></p>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-400 mb-1">نبذة عنك</label>
+            <textarea
+              key="bio-input"
+              rows="3"
+              name="bio"
+              value={profile.bio}
+              onChange={handleProfileChange}
+              placeholder="اكتب نبذة مختصرة عنك"
+              className={inputClasses}
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-400 mb-1">تاريخ الميلاد</label>
+            <div className="relative">
+              <Calendar className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-500" />
+              <input
+                key="dob-input"
+                type="date"
+                name="dob"
+                value={profile.dob}
+                onChange={handleProfileChange}
+                className={inputClasses + " appearance-none"}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* إعدادات الخصوصية */}
+        <div className="pt-4 border-t border-gray-700">
+          <label className="block text-sm font-medium text-gray-400 mb-2">إعدادات الخصوصية</label>
+          <div className="flex items-center justify-between p-3 bg-gray-700 rounded-lg">
+            <div className="flex items-center">
+              {profile.isPublic ? <Unlock className="w-5 h-5 text-green-400 ml-2" /> : <Lock className="w-5 h-5 text-red-400 ml-2" />}
+              <span className="text-white">جعل الملف الشخصي عاماً للجميع</span>
+            </div>
+            <label className="relative inline-flex items-center cursor-pointer">
+              <input
+                type="checkbox"
+                name="isPublic"
+                checked={profile.isPublic}
+                onChange={handleProfileChange}
+                className="sr-only peer"
+              />
+              <div className="w-11 h-6 bg-gray-600 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border after:border-gray-300 after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
+            </label>
+          </div>
+        </div>
+
+        {/* زر الحفظ */}
+        <div className="flex justify-end pt-4">
+          <button
+            onClick={saveProfile}
+            className={`${buttonClasses} bg-purple-600 hover:bg-purple-500 text-white`}
+          >
+            حفظ التعديلات
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+  };
+
+  // ----------------------------------------------------------------------
+  // مكون معلومات المطور (بدون تغيير)
+  // ----------------------------------------------------------------------
+
+  const DeveloperInfoComponent = () => (
+    <div className="h-full p-6 overflow-y-auto bg-gray-900 custom-scrollbar flex flex-col items-center">
+      <h2 className="text-3xl font-extrabold text-white mb-8 border-b border-purple-700 pb-3 w-full text-center">معلومات المطور</h2>
+
+      <div className="bg-gray-800 p-8 rounded-xl shadow-2xl w-full max-w-md border border-purple-900">
+        <div className="flex flex-col items-center mb-6">
+          <img
+            src="https://placehold.co/100x100/5B21B6/ffffff?text=NDX"
+            alt="صورة المطور"
+            className="w-24 h-24 rounded-full mb-3 object-cover border-4 border-purple-500 shadow-lg"
+          />
+          <div className="text-2xl font-bold text-white flex items-center">
+            {DEVELOPER_INFO.name} <VIPBadge />
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div className="flex items-center justify-end p-3 bg-gray-700 rounded-lg">
+            <span className="text-lg font-semibold text-purple-300">{DEVELOPER_INFO.work}</span>
+            <Briefcase className="w-5 h-5 text-gray-400 mr-3" />
+            <span className="text-gray-400 ml-auto">العمل:</span>
+          </div>
+          <div className="p-3 bg-gray-700 rounded-lg">
+            <h4 className="text-gray-400 mb-1 flex items-center justify-end"><Code className="w-5 h-5 text-gray-400 ml-2" />الهوايات:</h4>
+            <ul className="list-disc pr-5 mt-1 text-white text-right">
+              <li>{DEVELOPER_INFO.hobbies.split('/')[0]}</li>
+              <li>{DEVELOPER_INFO.hobbies.split('/')[1]}</li>
+            </ul>
+          </div>
+          <div className="flex items-center justify-end p-3 bg-gray-700 rounded-lg">
+            <span className="text-lg font-semibold text-purple-300">{DEVELOPER_INFO.experience}</span>
+            <Calendar className="w-5 h-5 text-gray-400 mr-3" />
+            <span className="text-gray-400 ml-auto">الخبرة:</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  // ----------------------------------------------------------------------
+  // مكون التخطيط الرئيسي
+  // ----------------------------------------------------------------------
+
+  const NavigationButton = ({ view, icon, label }) => (
+    <button
+      onClick={() => setCurrentView(view)}
+      className={`p-3 sm:p-4 flex flex-col items-center justify-center space-y-1 transition duration-200 ${
+        currentView === view || (currentView === 'VisitorProfile' && view === 'Posts')
+          ? 'bg-purple-700 text-white shadow-xl border-b-2 sm:border-b-0 sm:border-l-2 border-yellow-400'
+          : 'text-gray-400 hover:bg-gray-700 hover:text-white'
+      }`}
+    >
+      {icon}
+      <span className="text-xs font-medium hidden sm:block">{label}</span>
+    </button>
+  );
+
+  const renderContent = () => {
+    if (!isAuthReady) {
+      return (
+        <div className="flex flex-col items-center justify-center h-full text-white">
+          <Zap className="w-12 h-12 text-purple-500 animate-spin" />
+          <p className="mt-4 text-xl">جارٍ تحميل النظام والمصادقة...</p>
+        </div>
+      );
+    }
+
+    switch (currentView) {
+      case 'Chat':
+        return <ChatComponent />;
+      case 'Posts':
+        return <PostsComponent />;
+      case 'Profile':
+        return <ProfileComponent />;
+      case 'Developer':
+        return <DeveloperInfoComponent />;
+      case 'VisitorProfile':
+        return <VisitorProfileComponent />;
+      default:
+        return <div className="text-white p-6">الرجاء اختيار واجهة.</div>;
+    }
+  };
+
+  return (
+    <div
+      className="h-screen w-full flex bg-gray-900 text-white overflow-hidden"
+      dir="rtl" // دعم كامل للغة العربية (RTL)
+      style={{ fontFamily: 'Inter, Arial, sans-serif' }}
+    >
+      {/* الأنماط المدمجة لـ CSS */}
+      <style jsx="true">{`
+        .animated-background {
+          background: linear-gradient(-45deg, #1f113a, #0d0617, #331e5f, #1a0f2b);
+          background-size: 400% 400%;
+          animation: gradient-animation 15s ease infinite;
+        }
+        @keyframes gradient-animation {
+          0% { background-position: 0% 50%; }
+          50% { background-position: 100% 50%; }
+          100% { background-position: 0% 50%; }
+        }
+        .custom-scrollbar::-webkit-scrollbar {
+          width: 6px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+          background-color: #6d28d9; /* Purple-700 */
+          border-radius: 3px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+          background-color: #1f2937; /* Gray-800 */
+        }
+      `}</style>
+      <div className="animated-background absolute inset-0 opacity-70"></div>
+
+      {/* شريط التنقل الجانبي/العلوي (للتجاوبية) */}
+      <nav className="z-20 flex flex-row sm:flex-col bg-gray-900 border-l border-purple-900 shadow-2xl overflow-y-auto w-full sm:w-20 fixed bottom-0 sm:static h-16 sm:h-full">
+        <div className="flex-grow flex sm:flex-col justify-around sm:justify-start w-full">
+          <NavigationButton view="Chat" label="الدردشة" icon={<MessageSquare className="w-6 h-6" />} />
+          <NavigationButton view="Posts" label="المنشورات" icon={<Plus className="w-6 h-6" />} />
+          <NavigationButton view="Profile" label="ملفي" icon={<User className="w-6 h-6" />} />
+          <NavigationButton view="Developer" label="المطور" icon={<Code className="w-6 h-6" />} />
+        </div>
+      </nav>
+
+      {/* المحتوى الرئيسي */}
+      <main className="flex-grow flex flex-col relative z-10 sm:mb-0 mb-16">
+        {/* شريط العنوان العلوي الثابت */}
+        <header className="p-4 bg-gray-900/90 backdrop-blur-sm border-b border-purple-800 shadow-lg flex justify-between items-center sticky top-0 z-20">
+          <div className="flex items-center">
+             {/* دمج الشعار الجديد */}
+            <img src={APP_LOGO_BASE64} alt="شعار الموقع" className="w-8 h-8 ml-3" />
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-purple-400 to-yellow-400">
+              دكتاتوريين - DIKTATOREN
+            </h1>
+          </div>
+          <div className="text-sm text-gray-300 flex items-center">
+            {profile.name}
+            {isDeveloper && <VIPBadge />}
+            <ShieldCheck className="w-5 h-5 text-purple-500 mr-2" />
+          </div>
+        </header>
+
+        {/* منطقة عرض المحتوى */}
+        <div className="flex-grow overflow-hidden">
+          {renderContent()}
+        </div>
+      </main>
+      
+      {/* عرض رسالة الخطأ إذا وجدت */}
+      {errorModal && <ErrorModal message={errorModal} onClose={() => setErrorModal(null)} />}
+    </div>
+  );
+};
+
+export default App;
